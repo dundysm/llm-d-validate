@@ -275,10 +275,13 @@ def _check_proxy(ingress: Ingress) -> Problem | None:
     if not active:
         return None
 
-    host = urlsplit(ingress.base_url).hostname or ""
+    parts = urlsplit(ingress.base_url)
+    host = parts.hostname or ""
     no_proxy = os.environ.get("NO_PROXY", "") + "," + os.environ.get("no_proxy", "")
-    entries = {item.strip().strip("[]") for item in no_proxy.split(",") if item.strip()}
-    if host in entries or (is_local(ingress) and entries & LOOPBACK):
+    entries = [item.strip() for item in no_proxy.split(",") if item.strip()]
+    if any(_no_proxy_covers(entry, host, parts.port) for entry in entries):
+        return None
+    if is_local(ingress) and {_no_proxy_host(entry)[0] for entry in entries} & LOOPBACK:
         return None
 
     return Problem(
@@ -289,6 +292,34 @@ def _check_proxy(ingress: Ingress) -> Problem | None:
         remedy=f'export NO_PROXY="$NO_PROXY,{host}"  '
         "(or set setup.proxy: allow if the hop is intended)",
     )
+
+
+def _no_proxy_host(entry: str) -> tuple[str, int | None]:
+    """A NO_PROXY entry's host, lowercased and without brackets, and its port if it names one."""
+    entry = entry.lower()
+    if entry.startswith("[") and entry.endswith("]"):
+        return entry[1:-1], None
+    if entry.count(":") == 1:
+        host, _, port = entry.partition(":")
+        return host, int(port) if port.isdigit() else -1
+    return entry, None  # no port, or a bare IPv6 address
+
+
+def _no_proxy_covers(entry: str, host: str, port: int | None) -> bool:
+    """Whether one NO_PROXY entry exempts the ingress, read the way the SDKs' httpx reads it.
+
+    `*` exempts every host. `example.com` exempts that host and its subdomains, `.example.com`
+    only its subdomains, and `host:port` only a URL that states that port. Matching ignores case.
+    """
+    if entry == "*":
+        return True
+    name, entry_port = _no_proxy_host(entry)
+    if not name or (entry_port is not None and entry_port != port):
+        return False
+    host = host.lower()
+    if name.startswith("."):
+        return host.endswith(name)
+    return host == name or host.endswith("." + name)
 
 
 # The hosts that mean "this machine". An ingress reached through one is reached through

@@ -208,6 +208,56 @@ def test_no_proxy_covering_the_host_is_accepted(tmp_path, monkeypatch):
     assert report.ok
 
 
+GATEWAY = "http://gw.ns.svc.cluster.local:8000"
+
+
+@pytest.mark.parametrize(
+    "no_proxy",
+    [
+        "*",
+        "internal.corp,*",
+        ".svc.cluster.local",
+        "svc.cluster.local",
+        "ns.svc.cluster.local",
+        "gw.ns.svc.cluster.local",
+        "GW.NS.SVC.Cluster.Local",
+        "gw.ns.svc.cluster.local:8000",
+    ],
+)
+def test_no_proxy_covering_a_remote_host_the_way_clients_read_it_is_accepted(
+    tmp_path, monkeypatch, no_proxy
+):
+    """`*`, a domain suffix and a host with its port all keep httpx (and so the SDKs) off the
+    proxy, so a bypass ingress behind one of them is not refused."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://corp-proxy:8080")
+    monkeypatch.setenv("NO_PROXY", no_proxy)
+    monkeypatch.delenv("no_proxy", raising=False)
+    ingress = build(tmp_path, GATEWAY).ingresses[0]
+    assert preflight._check_proxy(ingress) is None
+
+
+@pytest.mark.parametrize(
+    "no_proxy",
+    [
+        "s.svc.cluster.local",
+        "other.ns.svc.cluster.local",
+        ".gw.ns.svc.cluster.local",
+        "*.svc.cluster.local",
+        "gw.ns.svc.cluster.local:9000",
+        "svc.cluster",
+    ],
+)
+def test_no_proxy_that_does_not_cover_a_remote_host_is_rejected(tmp_path, monkeypatch, no_proxy):
+    monkeypatch.setenv("HTTPS_PROXY", "http://corp-proxy:8080")
+    monkeypatch.setenv("NO_PROXY", no_proxy)
+    monkeypatch.delenv("no_proxy", raising=False)
+    ingress = build(tmp_path, GATEWAY).ingresses[0]
+    problem = preflight._check_proxy(ingress)
+    assert problem is not None
+    assert problem.kind == "proxy"
+    assert "gw.ns.svc.cluster.local" in problem.message
+
+
 def test_proxy_allow_skips_the_proxy_check(tmp_path, monkeypatch):
     monkeypatch.setenv("HTTPS_PROXY", "http://corp-proxy:8080")
     monkeypatch.delenv("NO_PROXY", raising=False)

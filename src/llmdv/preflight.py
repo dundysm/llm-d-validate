@@ -34,6 +34,8 @@ from enum import Enum
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
+import httpx
+
 from .http import redact
 from .http.client import RecordingClient
 from .http.redact import scrub
@@ -275,13 +277,18 @@ def _check_proxy(ingress: Ingress) -> Problem | None:
     if not active:
         return None
 
-    parts = urlsplit(ingress.base_url)
-    host = parts.hostname or ""
+    host = urlsplit(ingress.base_url).hostname or ""
+    # httpx drops an explicit default port (`:80` for http, `:443` for https) from the request
+    # URL, so a `host:443` entry never matches it; compare against the port httpx sees.
+    port = httpx.URL(ingress.base_url).port
     no_proxy = os.environ.get("NO_PROXY", "") + "," + os.environ.get("no_proxy", "")
     entries = [item.strip() for item in no_proxy.split(",") if item.strip()]
-    if any(_no_proxy_covers(entry, host, parts.port) for entry in entries):
+    if any(_no_proxy_covers(entry, host, port) for entry in entries):
         return None
-    if is_local(ingress) and {_no_proxy_host(entry)[0] for entry in entries} & LOOPBACK:
+    # Any loopback alias stands in for the others, but only without a port: `localhost:9000`
+    # leaves `localhost:8000` on the proxy.
+    portless = {name for name, entry_port in map(_no_proxy_host, entries) if entry_port is None}
+    if is_local(ingress) and portless & LOOPBACK:
         return None
 
     return Problem(
@@ -309,7 +316,8 @@ def _no_proxy_covers(entry: str, host: str, port: int | None) -> bool:
     """Whether one NO_PROXY entry exempts the ingress, read the way the SDKs' httpx reads it.
 
     `*` exempts every host. `example.com` exempts that host and its subdomains, `.example.com`
-    only its subdomains, and `host:port` only a URL that states that port. Matching ignores case.
+    only its subdomains, and `host:port` only a URL that states that port, where `port` is the
+    one httpx keeps (None for a scheme's default port). Matching ignores case.
     """
     if entry == "*":
         return True

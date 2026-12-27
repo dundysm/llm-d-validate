@@ -27,6 +27,9 @@ from .notify_cmd import WEBHOOK_ENV, notify_run
 from .publish_cmd import publish_run, record_verdict
 from .verify_cmd import output_profile_name
 
+# What `_verify` returns when it killed verify, or when verify was killed outright.
+KILLED = 137
+
 log = get_logger("cli.job")
 
 # Verify options `llmdv job` sets itself; passing them through as well would let verify and the
@@ -190,6 +193,17 @@ def cmd_job(args: argparse.Namespace) -> int:
         _notify(None, PREFLIGHT)
         return PREFLIGHT
     verify_code = _verify(args, run_dir, passthrough)
+    if verify_code == KILLED:
+        # Verify writes its verdict before it uploads. If it was killed while publishing,
+        # the verdict it recorded still stands, and the kill is only noted.
+        recorded = ((outcome.read(run_dir) or {}).get("verification") or {}).get("exit_code")
+        if isinstance(recorded, int) and not isinstance(recorded, bool):
+            log.warning(
+                "verify was killed (exit %d) after recording its verdict; keeping exit %d",
+                verify_code,
+                recorded,
+            )
+            verify_code = recorded
 
     # Compare BEFORE publishing, so comparison.md is part of the upload rather than a file
     # written into a pod's temporary directory after the upload has already gone. The
@@ -386,7 +400,13 @@ def _verify(args: argparse.Namespace, run_dir: Path, passthrough: list[str]) -> 
             code = child.wait(timeout=max(0.0, min(deadline - time.monotonic(), _WAIT_SLICE_S)))
             break
         except subprocess.TimeoutExpired:
-            if time.monotonic() < deadline:
+            # The deadline was computed before the wait. A signal that arrived during the
+            # last slice starts the grace period, so look at the current state again.
+            now = time.monotonic()
+            if stopping:
+                if now < stopping[0] + args.stop_grace:
+                    continue
+            elif now < budget_ends:
                 continue
             if stopping:
                 log.error(

@@ -521,8 +521,9 @@ def _finish(args: argparse.Namespace, run: _Run, code: int) -> int:
     """
     # Once finalization starts, no signal may cut it short: Ctrl-C is ignored like SIGTERM.
     # `llmdv job` bounds how long this may take, and kills verify when it runs over.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # Standalone verify has no such bound yet, so say that the signal is being ignored.
+    signal.signal(signal.SIGTERM, _ignored_while_finishing)
+    signal.signal(signal.SIGINT, _ignored_while_finishing)
     run_dir, outcome = run.run_dir, run.outcome
     if run.ran_pytest and not run.records:
         # pytest itself, or the strict normal read, may have stopped before handing records
@@ -606,6 +607,13 @@ def _finish(args: argparse.Namespace, run: _Run, code: int) -> int:
 # Set only by a real signal. pytest reports collection errors as "interrupted" too, since its
 # Session.Interrupted subclasses KeyboardInterrupt.
 _SIGNALLED = threading.Event()
+
+
+def _ignored_while_finishing(signum, frame) -> None:
+    log.warning(
+        "%s ignored while results are recorded and published; finalization is not bounded yet",
+        signal.Signals(signum).name,
+    )
 
 
 def _interrupt(signum, frame) -> None:

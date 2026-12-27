@@ -222,3 +222,34 @@ def test_a_second_ctrl_c_cuts_neither_log_collection_nor_publication(tmp_path, m
     assert outcome["verification"]["counts"] == {"pass": 1}
     assert outcome["publication"]["status"] == "published"
     assert (archive / "fake" / outcome["run_id"] / "MANIFEST.json").is_file()
+
+
+# A child that takes about a second to stop after SIGTERM, like verify finishing its stop.
+STOPS_SLOWLY_ON_SIGTERM = """
+import signal, sys, time
+def stop(signum, frame):
+    time.sleep(1.0)
+    sys.exit(6)
+signal.signal(signal.SIGTERM, stop)
+open(sys.argv[1], "w").close()
+time.sleep(120)
+"""
+
+
+def test_a_signal_just_before_the_budget_ends_still_gets_the_grace(tmp_path, monkeypatch, caplog):
+    """The deadline computed before the wait is the budget's; the signal starts the grace."""
+    fake_verify(monkeypatch, tmp_path, STOPS_SLOWLY_ON_SIGTERM)
+    signal.signal(signal.SIGTERM, lambda *a: None)
+
+    def stop_soon() -> None:
+        time.sleep(1.8)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    sender = threading.Thread(target=stop_soon, daemon=True)
+    with caplog.at_level(logging.WARNING, logger="llmdv"):
+        sender.start()
+        code = job_cmd._verify(job_args(budget=2, grace=60), tmp_path, [])
+        sender.join()
+
+    assert code == INTERRUPTED
+    assert "killing it" not in caplog.text
